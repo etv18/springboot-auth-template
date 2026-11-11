@@ -1,0 +1,110 @@
+package com.tavarlabs.tavarsystem.controllers;
+
+import com.tavarlabs.tavarsystem.dtos.auth.AuthResponseDto;
+import com.tavarlabs.tavarsystem.dtos.auth.LoginRequestDto;
+import com.tavarlabs.tavarsystem.dtos.auth.RenewedTokenDto;
+import com.tavarlabs.tavarsystem.dtos.message.SimpleMessage;
+import com.tavarlabs.tavarsystem.repository.UserRepository;
+import com.tavarlabs.tavarsystem.service.AuthenticationService;
+import com.tavarlabs.tavarsystem.utils.AppKeywords;
+import jakarta.servlet.http.Cookie;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import jakarta.validation.Valid;
+import lombok.RequiredArgsConstructor;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.userdetails.UserDetails;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.util.WebUtils;
+
+import java.time.LocalDateTime;
+
+@RestController
+@RequiredArgsConstructor
+@RequestMapping(path = AppKeywords.apiUrlPfx + "/auth")
+public class AuthController {
+    private final UserRepository userRepository;
+    private final AuthenticationService authenticationService;
+
+    @PostMapping("/login")
+    public AuthResponseDto login(
+            @Valid @RequestBody LoginRequestDto loginRequest,
+            HttpServletResponse response
+    ){
+        try {
+            UserDetails userDetails = authenticationService.authenticate(
+                    loginRequest.username(),
+                    loginRequest.password()
+            );
+
+            String accessJwt = authenticationService.generateToken(userDetails, AppKeywords.accessTkn);
+            String refreshJwt = authenticationService.generateToken(userDetails, AppKeywords.refreshTkn);
+
+            authenticationService.clearTokensFromHttpOnlyCookies(response);
+
+            authenticationService.setTokenOnHttpOnlyCookie(response, AppKeywords.accessTkn, accessJwt);
+            authenticationService.setTokenOnHttpOnlyCookie(response, AppKeywords.refreshTkn, refreshJwt);
+
+            return AuthResponseDto.builder()
+                    .accessToken(accessJwt)
+                    .refreshToken(refreshJwt)
+                    .build();
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    @GetMapping("/renew/refresh-token")
+    public RenewedTokenDto renewRefreshTkn(HttpServletRequest request, HttpServletResponse response) {
+        try{
+            authenticationService.renewRefreshToken(request, response);
+
+            return RenewedTokenDto.builder()
+                            .type(AppKeywords.refreshTkn.toUpperCase())
+                            .message("Token renewed.")
+                            .timestamp(LocalDateTime.now())
+                            .build();
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    @GetMapping("/renew/access-token")
+    public RenewedTokenDto renewAccessTkn(HttpServletRequest request, HttpServletResponse response) {
+        try{
+            authenticationService.renewAccessToken(request, response);
+
+            return RenewedTokenDto.builder()
+                            .type(AppKeywords.accessTkn.toUpperCase())
+                            .message("Token renewed.")
+                            .timestamp(LocalDateTime.now())
+                            .build();
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+
+    @GetMapping("/logout")
+    public ResponseEntity<SimpleMessage> logout(
+            HttpServletResponse response,
+            HttpServletRequest request
+    ) {
+        Cookie accessCk = WebUtils.getCookie(request, AppKeywords.accessTkn);
+        Cookie refreshCk = WebUtils.getCookie(request, AppKeywords.refreshTkn);
+
+        String accessTkn = (accessCk != null) ? accessCk.getValue() : null;
+        String refreshTkn = (refreshCk != null) ? refreshCk.getValue() : null;
+
+        if(accessTkn != null && refreshTkn != null){
+            authenticationService.clearTokensFromHttpOnlyCookies(response);
+            return ResponseEntity.ok(
+                    new SimpleMessage("User has been logged out.")
+            );
+        }
+
+        return ResponseEntity
+                    .badRequest()
+                    .body(new SimpleMessage("Theres no logged in user..."));
+    }
+}
